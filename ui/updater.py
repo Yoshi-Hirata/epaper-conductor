@@ -217,7 +217,7 @@ class FirmwareUpdater:
         self.found: dict[int, str] = {}   # last scan: addr -> state line
         # A scan asked for or running (2026-11-22, Kunitachi): KEY1 before
         # it has found the board flashed the default address 01 instead -
-        # "no ACK", "flash failed" on radxa-08/09 - and the 1..30 scan
+        # "no ACK", "flash failed" on radxa-08/09 - and the 1..35 scan
         # takes long enough (~9 s) to press it in time. start() waits.
         self.scanning = False
 
