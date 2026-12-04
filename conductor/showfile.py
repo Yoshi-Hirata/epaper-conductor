@@ -65,7 +65,7 @@ import re
 import struct
 import unicodedata
 
-from . import timeline
+from . import framesafe, timeline
 from .look import (ARRAY_LEN, MARKER, NO_REFRESH, Design, LookError, LookMap,
                    compile_design, resolve_dips, unit_board_ids)
 from .sequence import FRAME_S, NO_DELAY, compile_delays
@@ -124,7 +124,8 @@ def build_unit_show(unit: str, maps: "list[LookMap]",
                     designs: "dict[tuple[str, str], Design]",
                     cues: "list[dict]", refresh: float, duration: float,
                     name: str = "show", dips: "dict | None" = None,
-                    clear_after_show: bool = False) -> dict:
+                    clear_after_show: bool = False,
+                    notices: "list[str] | None" = None) -> dict:
     """One unit's show file. `designs` is keyed (item lower-cased, file);
     `cues` are the timeline's cues for the items in `maps`. `dips` is
     show.json's own {item: {board_no: DIP set by hand}} - the unit's
@@ -132,10 +133,16 @@ def build_unit_show(unit: str, maps: "list[LookMap]",
     and all (conductor/look.py's unit_board_ids()).
 
     `clear_after_show` (show.json's own key) is carried into the file
-    AFTER the id is computed - see below."""
+    AFTER the id is computed - see below.
+
+    `notices`, when given, collects what the compile could not make safe
+    for the board's framing (conductor/framesafe.py): said, not refused."""
     ids = unit_board_ids(maps, resolve_dips(maps, dips), unit=unit)
     by_item = {(m.item or m.name).lower(): m for m in maps}
     addresses = sorted(ids.values())
+    # What the unit's frames will carry as group_count: its board list is
+    # this file's `boards` (ui/runner.py's _group_count()).
+    groups = framesafe.group_count(addresses)
 
     moments: "dict[float, list[dict]]" = {}
     for cue in cues:
@@ -175,6 +182,17 @@ def build_unit_show(unit: str, maps: "list[LookMap]",
                     cue["sweep"]["span_s"], ids=ids, edge=cue["sweep"]))
         for address in addresses:
             lay_over(state[address], change[address])
+            # No byte stuffing on the board's bus: a table whose frames
+            # would carry 55 AA / AA 55 is never answered (radxa-01 board
+            # 20, slot 11, 2026-12-04), so it is nudged by one 10 ms unit
+            # here; a clean table stays byte for byte as it was.
+            delays[address], clean = framesafe.safe_table(
+                delays[address], address, number + 1, groups, NUMBER_BRAND)
+            if not clean and notices is not None:
+                notices.append(
+                    f"{unit} q{number:02d} board {address} slot {number + 1}:"
+                    " the sweep table's frame carries the bus's framing"
+                    " bytes (55 AA) - that board may not take its sweep")
         entry = {
             "id": f"q{number:02d}",
             "at": min(float(c["at"]) for c in moments[sent]),
@@ -222,7 +240,8 @@ def build(maps: "dict[str, LookMap]", assigned: "dict[str, str]",
           load_design, cues: "list[dict]", refresh: float, duration: float,
           cue_problems: "dict[str, list[str]]", name: str = "show",
           only: "list[str] | None" = None, dips: "dict | None" = None,
-          clear_after_show: bool = False
+          clear_after_show: bool = False,
+          notices: "list[str] | None" = None
           ) -> "tuple[dict[str, dict], list[str], list[str]]":
     """({unit: show file}, problems, warnings). Nothing is built while the
     timeline still has a problem: a show goes out whole or not at all.
@@ -306,7 +325,8 @@ def build(maps: "dict[str, LookMap]", assigned: "dict[str, str]",
                        load_design(c["design"]) for c in unit_cues}
             shows[unit] = build_unit_show(unit, unit_maps, designs, unit_cues,
                                           refresh, duration, name, dips=dips,
-                                          clear_after_show=clear_after_show)
+                                          clear_after_show=clear_after_show,
+                                          notices=notices)
         except (OSError, LookError) as exc:
             note(unit, f"{unit}: {exc}")
     if problems:

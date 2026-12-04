@@ -75,7 +75,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import durable, export3d, panelfw, sequence, showfile, timeline
+from . import (durable, export3d, framesafe, panelfw, sequence, showfile,
+               timeline)
 from .backups import (BACKUPS_OFF, RESTORE_WAIT_S, backup_listing,
                       content_revision, restore_note, start_backups)
 from .beacon import BeaconSender
@@ -113,6 +114,7 @@ HISTORY_DEPTH = 200
 LABEL_MAX = 40
 BOARD_NO_MAX = 9999
 NUMBER_BRAND = 0x03        # the device type the units' UI sends (ui/patterns.py)
+PREPARE_SLOT = 19          # the slot a unit writes a /prepare into (ui/remote.py)
 SHOW_FORMAT = "epaper-show"
 SHOW_FORMAT_VERSION = 1
 BUNDLE_FORMAT = "epaper-show-bundle"      # the designers' simulator export
@@ -2353,6 +2355,17 @@ class Workspace:
                     payload["span_s"] = max(
                         payload["span_s"],
                         sequence.span_s(look_map, seq, span, edge=sweep))
+        # The same guard as the show's compile (conductor/framesafe.py):
+        # a manual cue goes to slot 19 (ui/remote.py's DEFAULT_SLOT) and
+        # the unit's group count follows the job's own board list.
+        for payload in payloads.values():
+            if payload.get("delays"):
+                groups = framesafe.group_count(int(a) for a in payload["boards"])
+                payload["delays"] = {
+                    address: framesafe.safe_table(
+                        bytes.fromhex(table), int(address), PREPARE_SLOT,
+                        groups, NUMBER_BRAND)[0].hex()
+                    for address, table in payload["delays"].items()}
         return payloads, problems
 
     def revision(self) -> str:
@@ -2570,10 +2583,17 @@ class Workspace:
         # flag under its own key and performs the clear itself, on STOP.
         # Both keys are added after the show id's digest (showfile.build),
         # so neither changes the id nor asks for a "changed since" Upload.
+        notices: "list[str]" = []
         shows, problems, warnings = showfile.build(
             maps, assigned, lambda name: designs[name], cues, refresh,
             duration, cue_problems, name=self.root.name, only=only,
-            dips=show.get("dips"), clear_after_show=clear and not loop_on)
+            dips=show.get("dips"), clear_after_show=clear and not loop_on,
+            notices=notices)
+        # A delay table the compile could not keep clear of the bus's
+        # framing bytes (conductor/framesafe.py) - so rare that the
+        # Conductor's own console is where it is said (2026-12-04).
+        for notice in notices:
+            print(f"warning: {notice}", flush=True)
         if clear and loop_on:
             for unit_show in shows.values():
                 unit_show["conductor_clear_after_show"] = True
