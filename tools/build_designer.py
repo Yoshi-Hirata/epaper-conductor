@@ -86,17 +86,28 @@ anything (tests/test_designer_build.py).
 Usage: build_designer.py [--source PATH] [--out PATH] [--no-starter]
                          [--with-goldens] [--check]
                          [--music PATH|auto|none] [--workspace PATH]
+                         [--project-from WORKSPACE --name TEXT [--storage KEY]]
     (plain, no flags: builds the SHIPPED variant - what dist/ actually is)
     --with-goldens: builds the DEV/CI variant instead (adds goldens.js +
                     selftest.js, ~560 KB heavier) - never committed as dist/
     --music auto:   the music named in <workspace>/show.json, read from
-                    <workspace>/music/ (--workspace defaults to ./showdata)
+                    <workspace>/music/ (--workspace defaults to the
+                    --project-from workspace, else ./showdata)
+    --project-from: another project's simulator (2026-12-04): its maps,
+                    designs and timeline from WORKSPACE/files and
+                    WORKSPACE/show.json in place of sim/starter.js, its own
+                    localStorage namespace (--storage, default a slug of
+                    --name: "D Look" -> "dlook") and title; written to
+                    dist/<storage>-simulator.html, gitignored
 """
 import argparse
 import base64
 import json
+import math
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -105,6 +116,8 @@ DEFAULT_OUT = REPO / "dist" / "az27ss-simulator.html"
 MUSIC_OUT = REPO / "dist" / "az27ss-simulator-with-music.html"
 DEFAULT_WORKSPACE = Path("showdata")
 SIZE_BUDGET = 2 * 1024 * 1024
+# Where another project's page goes - and nowhere else (see main()).
+DIST_DIR = REPO / "dist"
 
 # Deliberately a copy of conductor/server.py's _MUSIC_TYPES rather than an
 # import: this script is a standalone stdlib tool (it must run from a bare
@@ -243,7 +256,12 @@ def music_script(data: bytes, name: str, mime: str) -> str:
 
 
 def build(source: Path, no_starter: bool, with_goldens: bool = False,
-          music_tag: str = "") -> "tuple[str, list[tuple[str, int]]]":
+          music_tag: str = "", starter_text: "str | None" = None
+          ) -> "tuple[str, list[tuple[str, int]]]":
+    """`starter_text`, when given, is inlined IN PLACE OF sim/starter.js's
+    own contents - another project's starter (project_starter()); the tag,
+    its place in the dependency order and every escaping rule stay the
+    same."""
     # read_bytes().decode(), not read_text() (adversarial review round 2 -
     # F7): read_text() does universal-newline translation, so a source file
     # already corrupted to CRLF (a bad checkout, core.autocrlf=true) would
@@ -276,6 +294,10 @@ def build(source: Path, no_starter: bool, with_goldens: bool = False,
     # that is correct under BOTH schedules, so the page never has to cope
     # with SIM.embeddedMusic arriving late.
     pending_music = [music_tag]
+    # How many starter.js tags a project starter replaced: exactly one, or
+    # the page would quietly fall back to the AZ-27SS storage (a --source
+    # with no starter tag) or carry the project twice.
+    starters_replaced = [0]
 
     def inline_script(m: "re.Match") -> str:
         pre, raw_src, post = m.groups()
@@ -288,7 +310,11 @@ def build(source: Path, no_starter: bool, with_goldens: bool = False,
         if not with_goldens and Path(src).name in ("goldens.js", "selftest.js"):
             return ""
         _refuse_if_unsafe(src, "<script>")
-        text = (base / src).read_bytes().decode("utf-8")
+        if starter_text is not None and Path(src).name == "starter.js":
+            text = starter_text
+            starters_replaced[0] += 1
+        else:
+            text = (base / src).read_bytes().decode("utf-8")
         _refuse_control_chars(text, src)
         sizes.append((src, len(text.encode("utf-8"))))
         first, pending_music[0] = pending_music[0], ""
@@ -302,12 +328,15 @@ def build(source: Path, no_starter: bool, with_goldens: bool = False,
         # silently dropping the audio the caller asked for.
         raise ValueError("--music was given but the page has no script to "
                          "embed it in front of")
+    if starter_text is not None and starters_replaced[0] != 1:
+        raise ValueError(f"{source.name} has {starters_replaced[0]} sim/starter.js "
+                         "tag(s) - a project's starter needs exactly one to replace")
     return html, sizes
 
 
 def build_page(source: Path, *, starter: bool = True, goldens: bool = False,
                music: "bytes | None" = None, music_name: str = "",
-               music_type: str = "") -> str:
+               music_type: str = "", starter_text: "str | None" = None) -> str:
     """The whole page as text: assemble, embed the music if there is any,
     and refuse anything that is not self-contained.
 
@@ -323,7 +352,7 @@ def build_page(source: Path, *, starter: bool = True, goldens: bool = False,
             raise ValueError("music needs a file name")
         tag = music_script(music, music_name, music_type)
     html, _sizes = build(source, no_starter=not starter, with_goldens=goldens,
-                         music_tag=tag)
+                         music_tag=tag, starter_text=starter_text)
     check_self_contained(html)
     return html
 
@@ -391,7 +420,192 @@ def workspace_music(workspace: Path) -> "tuple[bytes, str, str] | None":
     return data, name, str(info.get("type") or "") or music_type(name)
 
 
-def main():
+# ----------------------------------------------------------------------
+# A simulator for ANOTHER project (--project-from, 2026-12-04, D Look)
+# ----------------------------------------------------------------------
+# The committed page carries the AZ-27SS starter (sim/starter.js, from
+# tools/make_starter.py). A new project's designers need their own maps in
+# it instead, and - since every file:// page shares one localStorage origin
+# in Chrome - their own storage namespace, or a designer who ever opened the
+# AZ-27SS simulator would see the AZ-27SS project in theirs
+# (designer-app.js's STORAGE_NS). The page built this way carries that
+# project's restricted maps, so it is never committed (.gitignore's
+# dist/*-simulator.html) and the size budget, like --check, stays about the
+# committed AZ-27SS page alone.
+STORAGE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+# The AZ-27SS page's own namespace (designer-app.js's fallback): another
+# project's simulator on it would be the very mix-up the namespace exists
+# to prevent, and its default output would be the committed page.
+AZ27SS_STORAGE = "az27ss"
+
+
+def storage_slug(name: str) -> str:
+    """"D Look" -> "dlook", "AZ-27SS" -> "az27ss": lower case, letters and
+    digits only, so it is safe as a localStorage prefix AND a file name."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _make_starter():
+    # Loaded by path and only when asked for, like conductor/server.py
+    # loads this file: tools/ is not a package, and make_starter imports
+    # conductor.timeline, which a plain AZ-27SS build has no need of.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "build_designer_make_starter", Path(__file__).resolve().parent / "make_starter.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _is_number(value) -> bool:
+    # conductor/server.py's _is_number(), mirrored: a real JSON number - not
+    # None, not a string, not True (an int in Python).
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _load_show(path: Path, timeline) -> dict:
+    """show.json as the Conductor reads it - a mirror of conductor/server.py's
+    Workspace._load_show() (~line 690), which cannot be called without a
+    Workspace (that constructor sets the folder up; this tool only reads):
+
+      * no show.json, or one that is empty or torn: a NEW show, {} - which
+        opens on today's REFRESH_S (the server logs the torn case; this
+        says it on stderr);
+      * a show.json that names no refresh time, or names it as null or a
+        string: drawn before 2026-09-26, so it keeps LEGACY_REFRESH_S (7.0).
+    """
+    try:
+        show = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        print(f"build_designer --project-from: {path} is unreadable ({exc}) - "
+              "built as a new show, as the Conductor opens it", file=sys.stderr)
+        return {}
+    if not isinstance(show, dict):
+        raise ValueError(f"{path} is not a JSON object")
+    if not _is_number(show.get("refresh_s")):
+        show = dict(show, refresh_s=timeline.LEGACY_REFRESH_S)
+    return show
+
+
+def project_starter(workspace: Path, name: str, storage: str) -> str:
+    """starter.js's text for the project in a Conductor `workspace`: its
+    files/*.csv that the Conductor itself takes for a map or a design
+    (conductor/look.py's kind() - *_map.csv, *_color_NAME_grid.csv AND the
+    site's own <item>_<配色案名>_HW.csv), line endings normalised to "\\n" as
+    make_starter does, and its show.json's timeline, in the shape
+    make_starter.build_show() emits and designer-app.js's cloneStarter()
+    reads, plus the `storage` namespace and the `title` the page shows."""
+    if re.search(r"[\x00-\x1f\x7f]", name):
+        raise ValueError("--name cannot contain a line break or a control character")
+    ms = _make_starter()
+    # make_starter has put the repo on sys.path for conductor.timeline.
+    from conductor import look
+    timeline = ms.timeline
+    workspace = Path(workspace)
+    files = {}
+    for path in sorted((workspace / "files").glob("*.csv")):
+        # The Conductor's grammar, not make_starter.kind() (which only knows
+        # the conventional names): a design uploaded straight from the
+        # 配線ナビ's "HW 用 CSV" button keeps its _HW.csv name in the
+        # workspace (server.py's Workspace.kind), and a cue names it so.
+        if look.kind(path.name) is None:
+            print(f"build_designer --project-from: skipping {path.name} (not a map "
+                  "or a design by the Conductor's file-name rules)", file=sys.stderr)
+            continue
+        text = ms.read_normalised(path)
+        # The server reads these with utf-8-sig: a BOM is not part of the CSV.
+        files[look.normalize_name(path.name)] = text[1:] if text.startswith("\ufeff") else text
+    if not any(look.kind(n) == "map" for n in files):
+        raise ValueError(f"{workspace / 'files'} holds no *_map.csv - nothing to simulate")
+    show = _load_show(workspace / "show.json", timeline)
+    for key in ("duration", "refresh_s"):
+        if _is_number(show.get(key)) and not math.isfinite(show[key]):
+            raise ValueError(f"{workspace / 'show.json'}: {key} is {show[key]!r}, not a time")
+    cues = show.get("cues")
+    if isinstance(cues, list) and any(isinstance(c, dict) and "align" in c for c in cues):
+        # The Conductor migrates these on its first read and writes the
+        # result back (server.py's _migrate_align(), which needs its maps,
+        # board renumbering and an undo step) - not this tool's job to
+        # second-guess on a folder it only reads.
+        raise ValueError(f"{workspace / 'show.json'} still has cues saved with "
+                         "`align` - open this workspace in the Conductor once to "
+                         "migrate them, then build again")
+
+    def table(key):
+        value = show.get(key)
+        return value if isinstance(value, dict) else {}
+    duration = show.get("duration")
+    starter_show = {
+        # The server takes float(show.get("duration", DEFAULT_DURATION_S));
+        # a null or a string here falls back to that same default rather
+        # than stopping the build.
+        "duration": float(duration) if _is_number(duration) else timeline.DEFAULT_DURATION_S,
+        "refresh_s": float(show.get("refresh_s", timeline.REFRESH_S)),
+        # The Conductor's own cleaning (what GET /api/show serves), so a
+        # hand-edited show.json opens as the operator's page would show it.
+        "cues": timeline.clean(show.get("cues")),
+        "transitions": table("transitions"),
+        "labels": table("labels"),
+        "boards": table("boards"),
+        # The DIP IDs set by hand (state.js ownDipsFor()): the board IDs the
+        # simulator derives follow them, as the Conductor's do.
+        "dips": table("dips"),
+        # Never the workspace's music name, as make_starter: a lean page has
+        # no audio, and a --music build names its own (adoptBuiltInName()).
+        "music": None,
+    }
+    header = ("/* starter.js — GENERATED by tools/build_designer.py --project-from.\n"
+              " * The project's own wiring maps, designs and timeline, from its\n"
+              " * Conductor workspace (restricted, kept out of git). */\n")
+    return ms.render_js(files, starter_show,
+                        extra={"storage": storage, "title": name}, header=header)
+
+
+# Which workspace each storage key belongs to (dist/.simulator-projects.json,
+# gitignored): "D Look" and "D-Look" both slug to "dlook", and --storage can
+# be reused, so without this two projects could share one localStorage
+# namespace AND one output file.
+REGISTRY_NAME = ".simulator-projects.json"
+
+
+def _same_place(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _load_registry(path: Path) -> dict:
+    try:
+        registry = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path} is unreadable ({exc}) - fix or delete it")
+    if not isinstance(registry, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in registry.items()):
+        raise ValueError(f"{path} is not a storage key -> workspace table - fix or delete it")
+    return registry
+
+
+def _write_atomic(out: Path, data: bytes) -> None:
+    """A temporary file beside `out`, then os.replace(): the name is
+    re-pointed, never written through, so a hard link at `out` (onto the
+    committed page, say) cannot carry restricted maps anywhere else."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(out.parent), prefix="." + out.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp, str(out))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
     ap.add_argument("--out", type=Path, default=None)
@@ -401,19 +615,82 @@ def main():
     ap.add_argument("--music", default=None, metavar="PATH|auto|none",
                     help="embed an audio file: a path, or 'auto' for the one "
                          "--workspace's show.json names, or 'none'")
-    ap.add_argument("--workspace", type=Path, default=DEFAULT_WORKSPACE,
+    ap.add_argument("--workspace", type=Path, default=None,
                     help="where 'auto' looks for show.json and music/ "
-                         "(default: ./showdata)")
-    args = ap.parse_args()
+                         "(default: the --project-from workspace, else ./showdata)")
+    ap.add_argument("--project-from", type=Path, default=None, metavar="WORKSPACE",
+                    help="build another project's simulator from its Conductor "
+                         "workspace (WORKSPACE/files + WORKSPACE/show.json) instead "
+                         "of the AZ-27SS starter; needs --name. Written to "
+                         "dist/<storage>-simulator.html (-with-music.html with "
+                         "--music) and nowhere else: the page carries that "
+                         "project's restricted maps, and git ignores only those "
+                         "names - so --out is refused")
+    ap.add_argument("--name", default=None, metavar="TEXT",
+                    help="the project's name, shown as the page's title "
+                         "(\"D Look\" -> \"D Look Show Simulator\")")
+    ap.add_argument("--storage", default=None, metavar="KEY",
+                    help="the project's localStorage namespace and output name "
+                         "(default: --name in lower-case letters and digits, "
+                         "\"D Look\" -> \"dlook\")")
+    args = ap.parse_args(argv)
+
+    starter_text = storage = None
+    if args.project_from is None:
+        if args.name is not None or args.storage is not None:
+            print("build_designer: --name/--storage only mean something with "
+                  "--project-from", file=sys.stderr)
+            return 1
+    else:
+        if args.check or args.no_starter:
+            print("build_designer --project-from: --check and --no-starter are "
+                  "for the committed AZ-27SS page", file=sys.stderr)
+            return 1
+        if args.out is not None:
+            print("build_designer --project-from: --out is refused - the page "
+                  "carries this project's restricted maps, and only "
+                  "dist/<storage>-simulator.html is gitignored", file=sys.stderr)
+            return 1
+        name_text = (args.name or "").strip()
+        if not name_text:
+            print("build_designer --project-from: give the project's --name",
+                  file=sys.stderr)
+            return 1
+        storage = args.storage if args.storage is not None else storage_slug(name_text)
+        if not STORAGE_RE.fullmatch(storage):
+            print(f"build_designer --project-from: storage key {storage!r} must be "
+                  "1-40 of a-z 0-9 _ - starting with a letter or digit "
+                  "(pass --storage)", file=sys.stderr)
+            return 1
+        if storage == AZ27SS_STORAGE:
+            print("build_designer --project-from: \"az27ss\" is the AZ-27SS page's "
+                  "own storage - give this project its own --storage", file=sys.stderr)
+            return 1
+        registry_path = DIST_DIR / REGISTRY_NAME
+        workspace_path = str(Path(args.project_from).resolve())
+        try:
+            registry = _load_registry(registry_path)
+            owner = registry.get(storage)
+            if owner is not None and not _same_place(owner, workspace_path):
+                raise ValueError(
+                    f"storage key {storage!r} already belongs to {owner}, not "
+                    f"{workspace_path} - give this project its own --storage "
+                    f"(two projects on one key share the designers' saved work "
+                    f"and the output file; {registry_path} says who owns which)")
+            starter_text = project_starter(args.project_from, name_text, storage)
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"build_designer --project-from: {exc}", file=sys.stderr)
+            return 1
+    workspace = args.workspace or args.project_from or DEFAULT_WORKSPACE
 
     music = name = mime = None
     if args.music and args.music != "none":
         if args.music == "auto":
-            found = workspace_music(args.workspace)
+            found = workspace_music(workspace)
             if found is None:
-                print(f"build_designer --music auto: {args.workspace}/show.json "
+                print(f"build_designer --music auto: {workspace}/show.json "
                       f"names no music, or its file is missing from "
-                      f"{args.workspace}/music/", file=sys.stderr)
+                      f"{workspace}/music/", file=sys.stderr)
                 return 1
             music, name, mime = found
         else:
@@ -429,18 +706,33 @@ def main():
     # never swap: a music build landing on dist/az27ss-simulator.html would
     # replace the committed 550 KB page with a 23 MB one that --check then
     # reports as stale forever (and that somebody eventually commits).
-    out = args.out or (MUSIC_OUT if music is not None else DEFAULT_OUT)
+    # Another project's page lands on dist/<storage>-simulator[-with-music].html,
+    # both gitignored - never on the committed AZ-27SS one (storage "az27ss"
+    # is refused above for that reason too).
+    if storage is not None:
+        suffix = "-simulator-with-music.html" if music is not None else "-simulator.html"
+        out = DIST_DIR / (storage + suffix)
+    else:
+        out = args.out or (MUSIC_OUT if music is not None else DEFAULT_OUT)
 
-    html, sizes = build(args.source, args.no_starter, args.with_goldens,
-                        music_tag="" if music is None
-                                  else music_script(music, name, mime))
-    check_self_contained(html)
+    # A refusal from the build itself (a control character in an inlined
+    # file, a page that is not self-contained) is one line, not a traceback.
+    try:
+        html, sizes = build(args.source, args.no_starter, args.with_goldens,
+                            music_tag="" if music is None
+                                      else music_script(music, name, mime),
+                            starter_text=starter_text)
+        check_self_contained(html)
+    except (OSError, ValueError) as exc:
+        print(f"build_designer: {exc}", file=sys.stderr)
+        return 1
     total = len(html.encode("utf-8"))
     # The budget is about the COMMITTED page (what a designer downloads from
-    # a repo they cannot build), so it applies to the lean build only - the
-    # music build is inherently ~23 MB per 17.5 MB of audio and is never
-    # committed. --check is lean-only for the same reason.
-    if music is None and total > SIZE_BUDGET:
+    # a repo they cannot build), so it applies to the lean AZ-27SS build
+    # only - the music build is inherently ~23 MB per 17.5 MB of audio, and
+    # another project's page carries its own maps; neither is committed.
+    # --check is about the committed page for the same reason.
+    if music is None and storage is None and total > SIZE_BUDGET:
         print(f"build_designer: {total:,} bytes exceeds the {SIZE_BUDGET:,} byte budget", file=sys.stderr)
         return 1
 
@@ -477,6 +769,19 @@ def main():
                   "`python tools/build_designer.py`", file=sys.stderr)
             return 1
         print("build_designer --check: up to date")
+        return 0
+
+    if storage is not None:
+        try:
+            _write_atomic(out, html.encode("utf-8"))
+            if storage not in registry:
+                registry[storage] = workspace_path
+                _write_atomic(registry_path, (json.dumps(
+                    registry, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode("utf-8"))
+        except OSError as exc:
+            print(f"build_designer --project-from: {exc}", file=sys.stderr)
+            return 1
+        print(f"build_designer --project-from: storage key {storage!r} -> {out}")
         return 0
 
     out.parent.mkdir(parents=True, exist_ok=True)

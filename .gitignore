@@ -10,11 +10,25 @@ exhibition-data/
 # The Kunitachi show's data (JR Kunitachi station, 2026-11-22; Start Kunitachi
 # Conductor.bat, port 8767) - a third workspace, with its 35-minute music.
 kunitachi-data/
+# The D Look project's data (one garment, 34 boards, 30-minute timeline, no
+# music; Start D Look Conductor.bat, port 8768) - restricted like the others.
+dlook-data/
 # The simulator with the show's music inside it (~23 MB for a 17.5 MB MP3).
 # Built on demand - the Conductor's Timeline toolbar has a "Simulator for
 # designers…" button, or `python tools/build_designer.py --music auto` -
 # and never committed: only the lean dist/az27ss-simulator.html is.
 dist/*-with-music.html
+# A simulator built for another project from its Conductor workspace
+# (`python tools/build_designer.py --project-from dlook-data --name "D Look"`
+# -> dist/dlook-simulator.html) carries that project's own maps, which are
+# restricted like its workspace - never committed. The AZ-27SS lean page is
+# the one simulator that is.
+dist/*-simulator.html
+!dist/az27ss-simulator.html
+# ...the table of which workspace owns which storage key (build_designer.py
+# refuses a second project on a key), and a build's half-written temp file.
+dist/.simulator-projects.json
+dist/.*.tmp
 # The 3D developer kit (docs/3d_kit/ + tools/blender/ + a sample export), built on demand.
 dist/EPaper_3D_kit_*
 # tools/fw_waveform.py reproduce lines (FW/FW_261119F/NOTES) write their copy here.

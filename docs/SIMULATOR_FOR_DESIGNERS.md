@@ -214,6 +214,31 @@ Conductor の `GET /api/simulator?music=1` から作り直した(音源だけを
   6 章の bundle でも、CSV を含まない単純なショーファイルでもどちらも読み込める)
 - 自動保存の制限は 8 章を参照
 
+## 5b. プロジェクトごとのページ(D Look など、2026-12-04)
+
+AZ-27SS 以外のプロジェクト(例: 1 着・34 枚の **D Look**)には、そのプロジェクト専用のページを渡す。
+Conductor の **Simulator for designers…** ボタンは AZ-27SS のページを作るので、D Look のデザイナーには使わない。
+
+- **作り方(運用者)**: `python tools/build_designer.py --project-from <ワークスペース> --name "<Project>" [--storage KEY] [--music PATH|auto|none]`
+  → `dist/<storage>-simulator.html`(音源ありは `-with-music.html`)。D Look は `dist/dlook-simulator.html`(約 467 KB)
+- **入っているもの**: そのワークスペースの map とデザイン(Conductor と同じファイル名規則。`*_HW.csv` も)、
+  `show.json` の長さ・リフレッシュ・キュー・遷移・ラベル・基板・DIP。D Look は 34 枚(DIP ID 1〜34)・1866 スケール・
+  49 行 × 27 列・前面+背面、30 分、キューなし。デザイナーの書き出し `D look_color_<名前>_grid.csv` /
+  `D look_<配色案名>_HW.csv` がそのまま入る
+- **専用の保存場所**: ブラウザの保存キーが `<storage>.project.v1` / `.ui.v1` / `.probe`(D Look は `dlook.*`)、
+  題名が `<Project> Show Simulator`、Save project のファイル名が `<storage>-YYYYMMDD-HHMM.json`、
+  bundle のアプリ名が `<storage>-simulator 1.0`。Chrome は file:// のページが 1 つの保存場所を共有するので、
+  専用キーが無いと 2 つ目のプロジェクトのページが AZ-27SS のプロジェクトを開いてしまう
+- **ビルドの決まり**: storage の既定は名前の slug(`D Look` → `dlook`)。`dist/.simulator-projects.json`(git 管理外)が、
+  別のワークスペースで使用済みのキーを断る。`--out` は断る(ページに制限データの map が入る。git 管理外なのは `dist/*-simulator.html` だけ)。
+  古い `align` キューや有限でない数のあるワークスペースもメッセージつきで断る
+- **DIP ID の警告**: 4 個以上のスイッチが ON の ID(D Look では 15・23・27・29・30・31)は信頼できないと報告されているので
+  琥珀色で警告する(SPECIFICATION 5.9)。基板がおかしければ別の ID を手で指定する
+- **AZ-27SS のページ**(`dist/az27ss-simulator.html`)の動作は変わらない(キー `az27ss.*`)。ただし Save project / Open が `dips` も運ぶようになった
+  (空の表を Conductor に取り込んでも何も変わらない)
+- **最初に渡した D Look のページ**(ファイル名の修正の前)は、すでに `dlook` のキーを使うので作業は安全で、
+  新しいページが同じブラウザで開ける。保存 JSON が `az27ss-<日付>.json`・app `az27ss-simulator 1.0` になるが害はない(Conductor は読まない)
+
 ## 6. オペレーターへの渡し方(Load bundle…)
 
 演出が固まったら、Timeline の **Save project…** で書き出したファイルを、そのまま

@@ -87,6 +87,25 @@ JR 国立駅の 2026-11-22 のショー用に、もう 1 つ別のアプリが�
 - **音源つきの通し**は 2026-11-21 に新音源で済み(7 台とも q00〜q10、最大の遅れ 6 ms)。
   機体のスピーカー(radxa-05 の mpg123)で音源の遠い位置へシークするのは**未試験**
 
+### 1c2. D Look の Conductor(第 4 のワークスペース、2026-12-04)
+
+新プロジェクト「D Look」(1 着・34 枚・1866 スケール・49 行 × 27 列、30 分)用のアプリ。同じプログラムで、1b と同じ
+ルールが当てはまる(**こちらで Upload / START する前に、他の Conductor の黒いウィンドウを閉じる**)。
+
+| | D Look |
+|---|---|
+| 起動 | `Start D Look Conductor.bat`(`python -m conductor serve --workspace dlook-data --port 8768 --label "D LOOK" --open`) |
+| ページ | http://127.0.0.1:8768(琥珀色の **D LOOK** バッジ) |
+| データ | `dlook-data/`(制限データのため git 管理外) |
+| バックアップ | `Backup dlook-data.bat`(リポジトリの隣に zip) |
+
+- ポートの一覧: 本番 8765・展示 8766・国立 8767・D Look 8768
+- `fleet.json`: 機体は既定値、`keep_uploads_on_restart` true、`start_without_silent` false。機体は未割り当てで、Designs タブで割り当てる
+- **警告が出ない**: D Look の Conductor(8768)は、国立(8767)や展示(8766)の Conductor が動いていても赤い警告を出さない
+  (ラベル付きの Conductor が見張るのは 8765 だけ)。**同じ機体に 2 つの Conductor を向けない**ので、目で確かめて閉じる
+- Timeline の **Simulator for designers…** ボタンは AZ-27SS のページを作る。D Look のデザイナーには
+  `dist/dlook-simulator.html`(`docs/SIMULATOR_FOR_DESIGNERS.md` 5b 章)を渡す
+
 ### 1d. 国立: 朝に Upload、会場では START だけ(2026-11-20、fe19d8c)
 
 会場の電波は衣装の中で弱い(4b 節「電波」)。Upload は絵を何枚も送るので、**ルーターの近くで朝のうちに済ませ、

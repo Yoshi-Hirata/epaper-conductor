@@ -1,6 +1,6 @@
 # 現在地と再開手順
 
-最終更新: 2026-11-24(国立駅のショー 11-22 の結果: 7 台とも q01〜q10 を時刻どおり発火、Wavlink ルーターが全クライアントを切る問題、リピーター禁止、PC の keep_r2net.ps1。以下 2026-11-21: 国立駅の音源を 39:55.92 の新しいものに差し替えて 77 キューを +55.2 秒ずらした、設計者用シミュレーターの作り直し、PC の USB Wi-Fi アダプター、keep_uploads_on_restart の実機確認、通しリハーサル。2026-11-20: 朝に Upload・会場では START だけ、機体の Wi-Fi 見張り、ビーコンの実機確認、会場ネットワーク)
+最終更新: 2026-12-04(新プロジェクト D Look: 専用 Conductor 8768・プロジェクト別シミュレーター。11-30: 走査範囲 1〜35 を 9 台に展開、FW 書き込みの「no flash record」の混乱。以下 2026-11-24: 国立駅のショー 11-22 の結果: 7 台とも q01〜q10 を時刻どおり発火、Wavlink ルーターが全クライアントを切る問題、リピーター禁止、PC の keep_r2net.ps1。以下 2026-11-21: 国立駅の音源を 39:55.92 の新しいものに差し替えて 77 キューを +55.2 秒ずらした、設計者用シミュレーターの作り直し、PC の USB Wi-Fi アダプター、keep_uploads_on_restart の実機確認、通しリハーサル。2026-11-20: 朝に Upload・会場では START だけ、機体の Wi-Fi 見張り、ビーコンの実機確認、会場ネットワーク)
 
 **この文書は「次に何をするか」だけを書く。** 経緯は
 [DEVELOPMENT.md](DEVELOPMENT.md)、20 枚構成の検討は [SCALING.md](SCALING.md)、
@@ -20,8 +20,40 @@
 
 ## 2. 直近で完成したもの
 
+**2026-12-04: 新プロジェクト「D Look」(専用 Conductor・専用シミュレーター)**
+
+- **中身**: 1 着、アイテム名 `D look`(配線ナビ自身の名前。デザイナーの書き出し `D look_color_<名前>_grid.csv` /
+  `D look_<配色案名>_HW.csv` がそのまま入る)、**34 枚(DIP ID 1〜34)・1866 スケール・49 行 × 27 列**、前面+背面。
+  タイムライン 30 分(1800 秒)、キューはまだ無し、音源なし、リフレッシュ 8.0 秒。LOOK のラベル `D`、モデル `D look`。
+  **機体は未割り当て**(Designs タブで割り当てる)。map はこのプロジェクトの配線ナビのページから `tools/site_maps.py`
+  (csvMap と同じ算術)で生成した。DIP ID の 4 個以上が ON のもの(15・23・27・29・30・31)は信頼できないと報告されているので
+  琥珀色で警告(SPECIFICATION 5.9)。基板がおかしければ別の ID を手で指定する
+- **専用 Conductor**: `Start D Look Conductor.bat` → `python -m conductor serve --workspace dlook-data --port 8768 --label "D LOOK" --open`
+  (http://127.0.0.1:8768、琥珀色の D LOOK バッジ。本番 8765・展示 8766・国立 8767)。ワークスペース `dlook-data/` は**制限データなので git 管理外**、
+  `Backup dlook-data.bat` が隣に zip を作る。`dlook-data/fleet.json` は機体の既定値、`keep_uploads_on_restart` true、`start_without_silent` false。
+  **注意**: 同じ機体に 2 つの Conductor を向けない。**D Look の Conductor(8768)は、国立(8767)・展示(8766)の Conductor が動いていても警告しない**
+  (ラベル付きの Conductor が見張るのは 8765 だけ)。また Timeline の **Simulator for designers…** ボタンは AZ-27SS のページを作る ―― D Look のデザイナーには下のプロジェクトページを渡す
+- **プロジェクト別シミュレーター**: `python tools/build_designer.py --project-from <workspace> --name "<Project>" [--storage KEY] [--music PATH|auto|none]` →
+  `dist/<storage>-simulator.html`(音源ありは `-with-music.html`)。そのワークスペースの map・デザイン(Conductor と同じファイル名規則、`*_HW.csv` も)と
+  `show.json`(長さ・リフレッシュ・キュー・遷移・ラベル・基板・DIP)から starter を作る。localStorage のキーは専用(`<storage>.project.v1` / `.ui.v1` / `.probe`)、
+  題名 `<Project> Show Simulator`、保存ファイル名 `<storage>-YYYYMMDD-HHMM.json`、bundle のアプリ名 `<storage>-simulator 1.0`。
+  storage の既定は名前の slug(`D Look` → `dlook`)。レジストリ `dist/.simulator-projects.json`(git 管理外)が、別のワークスペースで使用済みのキーを断る。
+  プロジェクトのビルドでは `--out` を断る(ページに制限データの map が入り、git 管理外なのは `dist/*-simulator.html` だけ)。書き出しは原子的。
+  古い `align` キューや有限でない数のあるワークスペースはメッセージつきで断る。**理由**: Chrome は file:// のページが 1 つの localStorage を共有するので、
+  専用キーが無いと 2 つ目のプロジェクトのページが AZ-27SS のプロジェクトを開いてしまう。
+  コミット済みの `dist/az27ss-simulator.html` の動作は変わらない(キー `az27ss.*`・題名・ファイル名)。ただし Save project / Open が `dips` も運ぶようになった
+  (空の表を Conductor に取り込んでも何も変わらない)。D Look 用は `dist/dlook-simulator.html`(約 467 KB、git 管理外)
+- **最初に渡した D Look のページ**(ファイル名の修正の前のもの)は、すでに `dlook` のキーを使うので、デザイナーの作業は安全で、新しいページが同じブラウザで開ける。
+  保存 JSON の名前が `az27ss-<日付>.json`、app が `az27ss-simulator 1.0` になるが害はない(Conductor はどちらも読まない)
+- **次にやること**: Designs タブで機体を割り当てる、デザインを取り込む、キューを置く。D Look の Conductor に機体を向ける前に、他の Conductor の黒いウィンドウを閉じる
+
 **2026-11-30**: 基板の走査を要する機能(UPDATE FW・FW VERSION・CLEAR BOARD・BOARD INFO)が **ID 1〜35** を探すようにした
-(`host/ota.py` の `SCAN_BOARDS`、1〜30 から拡大)。機体に入るのは次の GIT PULL / git bundle から ―― 機体はいま 7a31749(1〜30)。
+(`host/ota.py` の `SCAN_BOARDS`、1〜30 から拡大、dee2658)。**同日、オンラインの 9 台に IPv6 リンクローカルで展開した**(radxa-05 は電源が切れていて旧いまま)。
+展開の時点では dee2658 は GitHub に未 push。
+
+- **FW 書き込みの「no flash record」の混乱**: 書き込みの記録は**基板を書き込んだ機体にだけ**ある(`~/.epaper/flash-log.json`、USB シリアルがキー)。
+  別の機体で書き込んだ基板は、書き込み済みなのに `no flash record here` と出る(DIP を変えても USB シリアルは変わらない)。この日は約 15 枚が 2 度書き込まれた。
+  案(未実施): 記録を機体間で共有する、LCD の文言を改める
 
 **国立駅のショー(2026-11-22)の結果と、次にやること**
 

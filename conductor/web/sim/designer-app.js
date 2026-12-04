@@ -26,8 +26,21 @@
   // helper everywhere, never bare `===` or Number(...), regardless of which
   // side happens to be a string today.
   const sameId = (a, b) => String(a) === String(b);
-  const PROJECT_KEY = "az27ss.project.v1";
-  const UI_KEY = "az27ss.ui.v1";
+  // Every file:// page shares ONE localStorage origin in Chrome, so with
+  // fixed keys a designer who ever opened the AZ-27SS simulator saw the
+  // AZ-27SS project in any other project's simulator too (2026-12-04, the
+  // D Look project). A simulator built for another project
+  // (tools/build_designer.py --project-from) names its own namespace in the
+  // starter (SIM.STARTER.storage, e.g. "dlook"); the AZ-27SS page names
+  // none, so its keys stay exactly az27ss.project.v1 / az27ss.ui.v1 and
+  // its designers keep their work. starter.js is loaded before this file.
+  const STORAGE_NS = (globalThis.SIM.STARTER && globalThis.SIM.STARTER.storage) || "az27ss";
+  const PROJECT_KEY = STORAGE_NS + ".project.v1";
+  const UI_KEY = STORAGE_NS + ".ui.v1";
+  // The project's own name for the title and the header (SIM.STARTER.title,
+  // e.g. "D Look"); null keeps designer.html's own "AZ-27SS Show Simulator".
+  const PROJECT_TITLE = (globalThis.SIM.STARTER && typeof globalThis.SIM.STARTER.title === "string"
+                         && globalThis.SIM.STARTER.title.trim()) || null;
   const MAX_PROJECT_BYTES = 4 * 1024 * 1024;
   const WARN_BUNDLE_BYTES = 6 * 1024 * 1024;
   const REFUSE_BUNDLE_BYTES = 8 * 1024 * 1024;
@@ -1828,7 +1841,9 @@
     if (bytes > REFUSE_BUNDLE_BYTES) { toast(`Refused: this project is ${fmtSize(bytes)} - over the 8 MB limit.`); return; }
     if (bytes > WARN_BUNDLE_BYTES) toast(`This is a large project (${fmtSize(bytes)}) - saving anyway.`);
     const now = new Date();
-    const name = `az27ss-${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}.json`;
+    // Named after the project (2026-12-04): "dlook-…json" from the D Look
+    // page, "az27ss-…json" as before from the AZ-27SS one.
+    const name = `${STORAGE_NS}-${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}.json`;
     downloadBlob(text, name);
     toast(`Saved ${name} (${fmtSize(bytes)})`);
   }
@@ -1847,7 +1862,7 @@
   function renderHelp() {
     $("#content").innerHTML = `<div class="help">
       <h2>Quick start (English)</h2>
-      <p>Double-click <code>az27ss-simulator.html</code> (or <code>designer.html</code> during development) - no install, no server. Drop the garments' map and design CSV files anywhere on this page to begin (a folder works too), or use <b>Add CSV</b> in the header. The <b>Designs</b> tab has an <b>Add CSV</b> of its own under DESIGNS OF THIS ITEM, which adds the files you pick to that one garment: whatever they are named, they are saved under that garment's name and belong to it alone. A <code>*_map.csv</code> that belongs to another garment already in the project is refused there - a garment's wiring is not interchangeable the way its patterns are - so use the header's <b>Add CSV</b> for that one. Open the <b>Timeline</b> tab to place the designs (see below).</p>
+      <p>Double-click <code>${esc(STORAGE_NS)}-simulator.html</code> (or <code>designer.html</code> during development) - no install, no server. Drop the garments' map and design CSV files anywhere on this page to begin (a folder works too), or use <b>Add CSV</b> in the header. The <b>Designs</b> tab has an <b>Add CSV</b> of its own under DESIGNS OF THIS ITEM, which adds the files you pick to that one garment: whatever they are named, they are saved under that garment's name and belong to it alone. A <code>*_map.csv</code> that belongs to another garment already in the project is refused there - a garment's wiring is not interchangeable the way its patterns are - so use the header's <b>Add CSV</b> for that one. Open the <b>Timeline</b> tab to place the designs (see below).</p>
       <h2>Timeline: adding designs one after another</h2>
       <p>A show is normally built from ${esc(clockShort(0))} outwards, one design after the next, and there are two ways to add one. <b>Click anywhere on an item's track</b> to place a design at that moment: as the pointer moves over empty track space, a faint band shows exactly where the design would land and which one it would be ("+ name at m.ss"), and the click places it. Or press the <b>+</b> at the right-hand end of a track row: it adds that item's <b>next design</b> - the one after the last cue's in that item's list, starting over at the top when it runs out - as soon as the previous one has finished being drawn (its complete time plus one second). Press it again and again to lay a whole rotation out along the track. If the new design would fall past the end of the show, <b>Show length</b> is extended to fit and you are told so. <b>EDIT CUE</b> carries the same thing as <b>＋ Add next design after this cue</b>, relative to the cue you have open, and the newly added cue is always the one that opens there.</p>
       <p>Two things worth knowing about the <b>+</b>: on a track with nothing on it yet the first press places the design at ${esc(clockShort(0))}, which makes it that item's <b>preset</b> - what it shows before the show starts - so press it again for the first design of the show proper, one second later; and an item that has only one design keeps being given that same design, since the rotation has nowhere else to go.</p>
@@ -1857,7 +1872,7 @@
       <p><b>Music.</b> The show's music is built into the file the operator gave you, so it plays as soon as you press Play - nothing to pick, nothing to install. If the show's music changes you receive a new file; the Timeline toolbar tells you which track is built in. You can still choose a different audio file with <b>Pick another file…</b>, which lasts for this session only - <b>Back to the built-in track</b> returns to the one that came with the file.</p>
       <p>Clock positions (Start, End, Show length, the dock's go-to box) are typed as mm.ss - minutes and seconds, not a decimal fraction of a minute: <code>3.05</code> is 3 minutes 05 seconds; a single-digit second still counts as seconds, so <code>3.5</code> is also 3 minutes 05 seconds; <code>3.60</code> is not valid (there is no 60th second) and turns the field red. The badge and the live "3 min 05 s" readout next to every one of these fields are there so this never has to be memorised.</p>
       <p>Supported browsers: Safari 14.1 or later, or a recent Chrome or Edge. A private/incognito window may refuse to keep the autosaved copy at all (see the warning banner in the header when that happens) - use <b>Save project…</b> there instead of relying on autosave.</p>
-      <h2>開き方</h2><p>このファイル（<code>az27ss-simulator.html</code> または <code>designer.html</code>）をダブルクリックするだけで開きます。インストールもサーバーも不要です。Windows は Edge か Chrome、macOS は Safari か Chrome を推奨します。</p>
+      <h2>開き方</h2><p>このファイル（<code>${esc(STORAGE_NS)}-simulator.html</code> または <code>designer.html</code>）をダブルクリックするだけで開きます。インストールもサーバーも不要です。Windows は Edge か Chrome、macOS は Safari か Chrome を推奨します。</p>
       <h2>CSV の入れ方</h2><p>マップCSV（<code>*_map.csv</code>）とデザインCSV（<code>*_color_名前_grid.csv</code>）を、このページのどこにでもドラッグ＆ドロップしてください（フォルダごとも可）。ヘッダーの「Add CSV」ボタンでも選べます。<b>Designs</b> タブの「DESIGNS OF THIS ITEM」にある「Add CSV」を使うと、選んだファイルはその1着だけに追加されます（別の型番の名前でも、その1着の名前で保存されます）。ただし<b>他の衣装のマップCSV（<code>*_map.csv</code>）は受け付けません</b>（配線図は柄と違って入れ替えられるものではないため）。その場合はヘッダーの「Add CSV」を使ってください。同じ名前のファイルは上書きされます。配線ナビの「HW 用 CSV」で書き出したファイル（<code>&lt;型番&gt;_&lt;配色案名&gt;_HW.csv</code>）はそのまま入れられます。配色案名は全角でも日本語でもよく、打ったとおりに保たれます（断られるのはパス区切りと制御文字を含む名前だけ）。デザインCSVは<b>その衣装の「今の」配線ナビ（配色）ページから書き出したもの</b>を使ってください。古いレイアウトのものを入れると、CHECK に「the design was made for another layout of …」と出ます。</p>
       <h2>タイムライン（デザインを後ろに足していく）</h2><p>ショーは通常、${esc(clockShort(0))} から順に、次々と後ろへデザインを足していきます。方法は2つあります。①<b>トラックの好きな位置をクリック</b>すると、その時刻にデザインを置けます。空いている場所にポインタを重ねると、置かれる位置と「+ デザイン名 at m.ss」という薄い帯（プレビュー）が出るので、そのままクリックしてください。②トラック行の右端にある<b>「+」ボタン</b>を押すと、その衣装の<b>次のデザイン</b>（そのアイテムのデザイン一覧で、最後のキューの次にあるもの。最後まで行くと先頭に戻ります）を、直前のデザインの描画が終わった直後（complete の時刻＋1秒）に追加します。続けて押していけば、ローテーション全体をトラック上に並べられます。追加先がショーの終わりを超える場合は <b>Show length</b> が自動的に延長され、その旨が表示されます。<b>EDIT CUE</b> の<b>「＋ Add next design after this cue」</b>も同じ動作で、いま開いているキューの後ろに追加します。追加されたキューは必ず EDIT CUE に開かれます。</p>
       <p><b>「+」の2つの注意点。</b>まだ何も置いていないトラックで「+」を押すと、最初の1つは ${esc(clockShort(0))} に置かれます ―― これはそのアイテムの<b>プリセット</b>（ショー開始前に表示しておく絵）になります。ショー本編の最初のデザインは、もう一度「+」を押してください（1秒後に入ります）。また、デザインが1つしかないアイテムでは、ローテーションの行き先がないため同じデザインが繰り返し追加されます。</p>
@@ -2433,8 +2448,11 @@
     },
     exportBundle() {
       const now = localIso();
+      // `app` follows the project's page ("dlook-simulator 1.0"); nothing
+      // that opens a bundle reads it - openBundle(), the Conductor's
+      // import and server.py check `format` and `version` only.
       return {
-        format: "epaper-show-bundle", version: 1, exported: now, app: "az27ss-simulator 1.0",
+        format: "epaper-show-bundle", version: 1, exported: now, app: STORAGE_NS + "-simulator 1.0",
         show: { format: "epaper-show", version: 1, exported: now, workspace: "designer",
                 duration: project.show.duration, refresh_s: project.show.refresh_s,
                 // The five edge fields (2026-10-22) travel cleaned, the way
@@ -2448,7 +2466,13 @@
                 // A design's all-default edge keys (written by builds before
                 // 2026-10-23) are left out, the same as a cue's.
                 transitions: exportTransitions(project.show.transitions || {}), labels: project.show.labels || {},
-                boards: project.show.boards || {}, music: project.show.music ? { name: project.show.music.name } : null },
+                boards: project.show.boards || {},
+                // The DIP IDs set by hand (state.js ownDipsFor()) travel with the
+                // boards they belong to (2026-12-04): a project page seeded from a
+                // workspace that has them must hand them back, and the
+                // Conductor's import keeps its own when a bundle carries none.
+                dips: project.show.dips || {},
+                music: project.show.music ? { name: project.show.music.name } : null },
         files: Object.assign({}, project.files),
         music: project.show.music ? { name: project.show.music.name } : null,
       };
@@ -2528,6 +2552,7 @@
         if ("transitions" in show) project.show.transitions = show.transitions || {};
         if ("labels" in show) project.show.labels = show.labels || {};
         if ("boards" in show) project.show.boards = show.boards || {};
+        if ("dips" in show) project.show.dips = show.dips || {};
         if ("music" in show) {
           // A bundle never carries the audio itself (plan §4.2: "music
           // name only"), so a name that changed means whatever musicUrl is
@@ -2595,13 +2620,18 @@
   // session.
   function localStorageWorks() {
     try {
-      const probe = "az27ss.probe";
+      const probe = STORAGE_NS + ".probe";
       localStorage.setItem(probe, "1");
       localStorage.removeItem(probe);
       return true;
     } catch { return false; }
   }
   function boot() {
+    if (PROJECT_TITLE) {
+      document.title = PROJECT_TITLE + " Show Simulator";
+      const h1 = document.querySelector("header h1");
+      if (h1) h1.textContent = PROJECT_TITLE.toUpperCase() + " SHOW SIMULATOR";
+    }
     loadUiPrefs();
     project = adoptBuiltInName(loadProject());
     // A project autosaved with a longer show than the ceiling (40.00 since

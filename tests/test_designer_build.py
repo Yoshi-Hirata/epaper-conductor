@@ -1888,3 +1888,515 @@ def test_a_project_with_nothing_placed_says_where_to_start(append_probe):
     assert empty["firstHint"], "an empty project's CUES card says nothing"
     assert "first design at 0.00" in " ".join(empty["firstHint"].split())
     assert "+" in empty["firstHint"]
+
+
+# ============================================================
+# A simulator for another project (--project-from, 2026-12-04, D Look)
+# ============================================================
+# Every file:// page shares one localStorage origin in Chrome, so with fixed
+# keys a designer who ever opened the AZ-27SS simulator saw the AZ-27SS
+# project in any other project's. A starter that names a `storage` namespace
+# gets its own keys; the AZ-27SS starter names none and keeps its old ones.
+# The fixture is a small fake workspace - never dlook-data/ (restricted).
+FAKE_MAP = ("side,row,col,board_no,socket,label,shift\r\n"
+            "front,0,0,1,1,001-01,0\r\n"
+            "front,0,1,1,2,001-02,0.5\r\n"
+            "front,1,0,1,3,001-03,0\r\n")
+FAKE_GRID = ("side,row,shift,0,1\n"
+             "front,0,0.0,0x02,0x09\n"
+             "front,1,0.5,0x03,0\n")
+FAKE_ITEM = "Fake Look"
+FAKE_HW = f"{FAKE_ITEM}_1_HW.csv"
+FAKE_FILES = [FAKE_HW, f"{FAKE_ITEM}_color_one_grid.csv", f"{FAKE_ITEM}_map.csv"]
+# Non-empty, so a round trip that drops one of them shows.
+FAKE_TRANSITIONS = {f"{FAKE_ITEM}_color_one_grid.csv": {"sequence": "natural", "span_s": 2.0}}
+FAKE_BOARDS = {FAKE_ITEM: {"1": 5}}
+FAKE_DIPS = {FAKE_ITEM: {"5": 7}}
+
+
+@pytest.fixture
+def fake_workspace(tmp_path):
+    ws = tmp_path / "fake-data"
+    (ws / "files").mkdir(parents=True)
+    (ws / "files" / f"{FAKE_ITEM}_map.csv").write_bytes(FAKE_MAP.encode("utf-8"))
+    (ws / "files" / f"{FAKE_ITEM}_color_one_grid.csv").write_bytes(FAKE_GRID.encode("utf-8"))
+    # The site's own design name, as the 配線ナビ's "HW 用 CSV" writes it and
+    # the Conductor keeps it (conductor/look.py's kind()), with a BOM.
+    (ws / "files" / FAKE_HW).write_bytes(("﻿" + FAKE_GRID).encode("utf-8"))
+    (ws / "files" / "notes.csv").write_text("not,a,map\n", encoding="utf-8")
+    (ws / "show.json").write_text(json.dumps({
+        "duration": 900.0, "refresh_s": 9.5,
+        "cues": [{"id": "1", "item": FAKE_ITEM, "at": 12,
+                  "design": f"{FAKE_ITEM}_color_one_grid.csv"},
+                 {"id": "2", "item": FAKE_ITEM, "at": 40, "design": FAKE_HW}],
+        "labels": {FAKE_ITEM: {"look": "F", "model": "Fake model"}},
+        "transitions": FAKE_TRANSITIONS, "boards": FAKE_BOARDS, "dips": FAKE_DIPS,
+        "units": {FAKE_ITEM: "radxa-09"},
+        "music": {"name": "absent.mp3"}}), encoding="utf-8")
+    return ws
+
+
+def _second_workspace(fake_workspace, name="other-data", duration=700.0):
+    other = fake_workspace.parent / name
+    shutil.copytree(str(fake_workspace), str(other))
+    show = json.loads((other / "show.json").read_text(encoding="utf-8"))
+    show["duration"] = duration
+    (other / "show.json").write_text(json.dumps(show), encoding="utf-8")
+    return other
+
+
+def _page_starter(html: str) -> dict:
+    """SIM.STARTER out of a BUILT page (inlined, not the committed file)."""
+    head = "{ STARTER: "
+    start = html.index(head) + len(head)
+    return json.loads(html[start:html.index(" });\n</script>", start)])
+
+
+def _starter_of(text: str) -> dict:
+    return json.loads(text[text.index("{ STARTER: ") + len("{ STARTER: "):text.rindex(" });")])
+
+
+def _ignored(path: str) -> bool:
+    """git's verdict on a repo-relative path by the rules alone (--no-index:
+    whether or not the file is tracked or even exists)."""
+    result = subprocess.run(["git", "check-ignore", "--no-index", "-q", path], cwd=REPO)
+    assert result.returncode in (0, 1), result
+    return result.returncode == 0
+
+
+@pytest.fixture
+def project_dist(tmp_path, monkeypatch, capsys):
+    """build_designer.main() in-process with dist/ pointed at a temporary
+    folder: a project build may write ONLY dist/<storage>-simulator*.html
+    and the registry, so a test must not leave either in the real dist/."""
+    dist = tmp_path / "dist"
+    monkeypatch.setattr(build_designer, "DIST_DIR", dist)
+
+    def build(*argv):
+        code = build_designer.main(list(argv))
+        captured = capsys.readouterr()
+        return code, captured.out, captured.err
+    build.dist = dist
+    return build
+
+
+def test_the_az27ss_page_keeps_its_storage_keys_and_title():
+    # No `storage`/`title` in the committed starter, and designer-app.js's
+    # fallback is the old prefix: the keys an AZ-27SS designer's work sits
+    # under are byte-for-byte what they were.
+    payload = _starter_payload()
+    assert "storage" not in payload and "title" not in payload
+    app = (REPO / "conductor" / "web" / "sim" / "designer-app.js").read_text(encoding="utf-8")
+    assert re.search(r'STORAGE_NS = \(globalThis\.SIM\.STARTER && globalThis\.SIM\.STARTER\.storage\) \|\| "az27ss";', app)
+    assert 'PROJECT_KEY = STORAGE_NS + ".project.v1"' in app
+    assert 'UI_KEY = STORAGE_NS + ".ui.v1"' in app
+    # No other fixed "az27ss." localStorage key left behind.
+    assert re.findall(r"""["'`]az27ss\.""", app) == [], \
+        "a fixed az27ss.* key is still in designer-app.js"
+    # starter.js is loaded before designer-app.js reads it.
+    html = DESIGNER_HTML.read_text(encoding="utf-8")
+    assert html.index('src="sim/starter.js"') < html.index('src="sim/designer-app.js"')
+    assert "<title>AZ-27SS Show Simulator</title>" in html
+    assert "<h1>AZ-27SS SHOW SIMULATOR</h1>" in html
+
+
+def test_only_the_az27ss_page_is_committed_from_dist():
+    tracked = subprocess.run(["git", "ls-files", "--error-unmatch", "dist/az27ss-simulator.html"],
+                             cwd=REPO, capture_output=True)
+    assert tracked.returncode == 0, "dist/az27ss-simulator.html is not tracked"
+    assert not _ignored("dist/az27ss-simulator.html")
+    for name in ("dist/dlook-simulator.html", "dist/fakelook-simulator.html",
+                 "dist/fakelook-simulator-with-music.html",
+                 "dist/.simulator-projects.json",
+                 "dist/.fakelook-simulator.html.abc123.tmp"):
+        assert _ignored(name), f"{name} is not gitignored"
+
+
+def test_the_storage_key_is_a_slug_of_the_name():
+    assert build_designer.storage_slug("D Look") == "dlook"
+    assert build_designer.storage_slug("AZ-27SS") == "az27ss"
+    assert build_designer.storage_slug("Look 2027 SS") == "look2027ss"
+
+
+def test_project_starter_carries_the_workspaces_files_show_storage_and_title(fake_workspace):
+    payload = _starter_of(build_designer.project_starter(fake_workspace, "Fake Look", "fakelook"))
+    assert payload["storage"] == "fakelook"
+    assert payload["title"] == "Fake Look"
+    # Maps and designs by the Conductor's own grammar - the _HW.csv design
+    # included, its BOM dropped as the server's utf-8-sig read drops it -
+    # CRLF normalised like make_starter does.
+    assert sorted(payload["files"]) == FAKE_FILES
+    assert payload["files"][f"{FAKE_ITEM}_map.csv"] == FAKE_MAP.replace("\r\n", "\n")
+    assert payload["files"][FAKE_HW] == FAKE_GRID
+    show = payload["show"]
+    # The shape make_starter.build_show() emits and cloneStarter() reads,
+    # plus the DIP IDs set by hand.
+    assert set(show) == {"duration", "refresh_s", "cues", "transitions", "labels",
+                         "boards", "dips", "music"}
+    assert show["duration"] == 900.0 and show["refresh_s"] == 9.5
+    assert show["labels"] == {FAKE_ITEM: {"look": "F", "model": "Fake model"}}
+    assert show["transitions"] == FAKE_TRANSITIONS
+    assert show["boards"] == FAKE_BOARDS
+    assert show["dips"] == FAKE_DIPS
+    assert [(c["item"], c["at"], c["design"]) for c in show["cues"]] == \
+        [(FAKE_ITEM, 12.0, f"{FAKE_ITEM}_color_one_grid.csv"), (FAKE_ITEM, 40.0, FAKE_HW)]
+    assert all(c["design"] in payload["files"] for c in show["cues"])
+    assert show["music"] is None, "a lean page has no audio to name"
+    assert "units" not in show, "the operator's unit wiring is not the designers' business"
+
+
+def test_project_from_writes_only_its_own_dist_names(fake_workspace, project_dist, tmp_path):
+    code, out, err = project_dist("--project-from", str(fake_workspace), "--name", "Fake Look")
+    assert code == 0, out + err
+    page = project_dist.dist / "fakelook-simulator.html"
+    assert "storage key 'fakelook'" in out, out
+    starter = _page_starter(page.read_text(encoding="utf-8"))
+    assert starter["storage"] == "fakelook" and starter["title"] == "Fake Look"
+    assert starter["show"]["duration"] == 900.0
+    assert "AZ271SD1305_map.csv" not in starter["files"], "the AZ-27SS starter leaked in"
+    registry = json.loads((project_dist.dist / ".simulator-projects.json").read_text(encoding="utf-8"))
+    assert registry == {"fakelook": str(fake_workspace.resolve())}
+    # With music: its own -with-music name, never the lean one.
+    audio = _silent_wav(64)
+    src = tmp_path / "clip.wav"
+    src.write_bytes(audio)
+    page.unlink()
+    code, out, err = project_dist("--project-from", str(fake_workspace), "--name", "Fake Look",
+                                  "--music", str(src))
+    assert code == 0, out + err
+    music_page = project_dist.dist / "fakelook-simulator-with-music.html"
+    assert _embedded(music_page.read_text(encoding="utf-8"))["name"] == "clip.wav"
+    assert _page_starter(music_page.read_text(encoding="utf-8"))["storage"] == "fakelook"
+    assert sorted(p.name for p in project_dist.dist.iterdir()) == \
+        [".simulator-projects.json", "fakelook-simulator-with-music.html"], \
+        "a temp file or another page was left in dist/"
+
+
+def test_a_hard_link_at_the_output_is_replaced_not_written_through(fake_workspace, project_dist, tmp_path):
+    victim = tmp_path / "committed-page.html"
+    victim.write_bytes(b"the committed page")
+    project_dist.dist.mkdir()
+    try:
+        os.link(str(victim), str(project_dist.dist / "fakelook-simulator.html"))
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"no hard links here: {exc}")
+    code, out, err = project_dist("--project-from", str(fake_workspace), "--name", "Fake Look")
+    assert code == 0, out + err
+    assert victim.read_bytes() == b"the committed page", "the build wrote through the hard link"
+    assert "Fake Look_map.csv".encode("utf-8") in (project_dist.dist / "fakelook-simulator.html").read_bytes()
+
+
+def test_a_storage_key_belongs_to_one_workspace(fake_workspace, project_dist):
+    code, out, err = project_dist("--project-from", str(fake_workspace), "--name", "Fake Look")
+    assert code == 0, out + err
+    page = project_dist.dist / "fakelook-simulator.html"
+    first = page.read_bytes()
+    # The same workspace again is a rebuild, not a collision.
+    code, out, err = project_dist("--project-from", str(fake_workspace), "--name", "Fake Look")
+    assert code == 0, out + err
+    # "Fake-Look" slugs to the same key: refused, naming both workspaces.
+    other = _second_workspace(fake_workspace)
+    code, out, err = project_dist("--project-from", str(other), "--name", "Fake-Look")
+    assert code == 1
+    assert "'fakelook' already belongs to" in err, err
+    assert str(fake_workspace.resolve()) in err and str(other.resolve()) in err, err
+    assert page.read_bytes() == first, "the first project's page was overwritten"
+    # ...and its own --storage is fine, and registered.
+    code, out, err = project_dist("--project-from", str(other), "--name", "Fake-Look",
+                                  "--storage", "otherlook")
+    assert code == 0, out + err
+    assert "storage key 'otherlook'" in out
+    registry = json.loads((project_dist.dist / ".simulator-projects.json").read_text(encoding="utf-8"))
+    assert registry == {"fakelook": str(fake_workspace.resolve()),
+                        "otherlook": str(other.resolve())}
+
+
+def test_a_source_without_exactly_one_starter_tag_is_refused(fake_workspace, project_dist, tmp_path):
+    src = tmp_path / "page.html"
+    (tmp_path / "real.js").write_text("globalThis.REAL = 1;\n", encoding="utf-8")
+    src.write_text('<script src="real.js"></script>\n', encoding="utf-8")
+    code, out, err = project_dist("--project-from", str(fake_workspace), "--name", "Fake Look",
+                                  "--source", str(src))
+    assert code == 1
+    assert "0 sim/starter.js tag(s)" in err, err
+    assert not (project_dist.dist / "fakelook-simulator.html").exists()
+    with pytest.raises(ValueError, match="exactly one"):
+        build_designer.build(src, no_starter=False, starter_text="globalThis.X = 1;\n")
+
+
+def test_project_from_builds_its_own_page_in_the_real_dist(fake_workspace):
+    # The real CLI, the real dist/ - the registry put back as it was found.
+    out = REPO / "dist" / "fakelook-simulator.html"
+    registry = REPO / "dist" / ".simulator-projects.json"
+    kept = registry.read_bytes() if registry.exists() else None
+    before = DIST.read_bytes()
+    assert not out.exists(), f"{out} is left over from an earlier run"
+    try:
+        result = run(str(BUILD_SCRIPT), "--project-from", str(fake_workspace),
+                     "--name", "Fake Look")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "storage key 'fakelook'" in result.stdout
+        html = out.read_text(encoding="utf-8")
+        build_designer.check_self_contained(html)
+        assert _page_starter(html)["storage"] == "fakelook"
+        assert DIST.read_bytes() == before, "the committed page was touched"
+        ignored = subprocess.run(["git", "check-ignore", "-q", str(out)], cwd=REPO)
+        assert ignored.returncode == 0, f"{out} is not gitignored"
+    finally:
+        out.unlink(missing_ok=True)
+        if kept is None:
+            registry.unlink(missing_ok=True)
+        else:
+            registry.write_bytes(kept)
+
+
+# show.json read as the Conductor reads it (server.py Workspace._load_show).
+@pytest.mark.parametrize("show, refresh, duration", [
+    (None, 8.0, 600.0),                                         # no show.json: a new show
+    ({"duration": 900}, 7.0, 900.0),                            # drawn before 2026-09-26
+    ({"duration": None, "refresh_s": None}, 7.0, 600.0),        # nulls do not crash
+    ({"duration": "long", "refresh_s": "8"}, 7.0, 600.0),       # nor strings
+    ({"duration": 1800, "refresh_s": 8.0}, 8.0, 1800.0),
+])
+def test_project_starter_reads_show_json_like_the_conductor(fake_workspace, show, refresh, duration):
+    path = fake_workspace / "show.json"
+    if show is None:
+        path.unlink()
+    else:
+        path.write_text(json.dumps(show), encoding="utf-8")
+    payload = _starter_of(build_designer.project_starter(fake_workspace, "Fake Look", "fakelook"))
+    assert payload["show"]["refresh_s"] == refresh
+    assert payload["show"]["duration"] == duration
+
+
+def test_a_torn_show_json_opens_as_a_new_show(fake_workspace, capsys):
+    (fake_workspace / "show.json").write_text('{"duration": 9', encoding="utf-8")
+    payload = _starter_of(build_designer.project_starter(fake_workspace, "Fake Look", "fakelook"))
+    assert payload["show"]["refresh_s"] == 8.0 and payload["show"]["cues"] == []
+    assert "unreadable" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("text, message", [
+    ('{"duration": NaN, "refresh_s": 8}', "not a time"),
+    ('{"duration": 600, "refresh_s": Infinity}', "not a time"),
+    ('{"cues": [{"item": "Fake Look", "at": 30, "design": "x.csv", "align": "done"}]}',
+     "open this workspace in the Conductor once"),
+])
+def test_project_starter_refuses_what_it_cannot_read_safely(fake_workspace, text, message):
+    (fake_workspace / "show.json").write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        build_designer.project_starter(fake_workspace, "Fake Look", "fakelook")
+
+
+@pytest.mark.parametrize("bad", ['[1, 2]', '{"cues": [{"at": {"x": 1}}]}',
+                                 '{"cues": [{"at": 1, "align": "start"}]}'])
+def test_bad_show_json_is_one_line_not_a_traceback(fake_workspace, bad):
+    (fake_workspace / "show.json").write_text(bad, encoding="utf-8")
+    result = run(str(BUILD_SCRIPT), "--project-from", str(fake_workspace), "--name", "Fake Look")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Traceback" not in result.stderr, result.stderr
+    # One line saying what is wrong (after the skipped-file notes).
+    last = result.stderr.strip().splitlines()[-1]
+    assert last.startswith("build_designer --project-from: ") and "skipping" not in last, last
+    assert not (REPO / "dist" / "fakelook-simulator.html").exists()
+
+
+@pytest.mark.parametrize("extra, message", [
+    (["--name", "AZ 27SS"], "own --storage"),
+    (["--name", "Fake Look", "--storage", "Bad Key"], "must be"),
+    (["--name", "  "], "--name"),
+    (["--name", "Fake Look", "--check"], "--check"),
+    (["--name", "Fake Look", "--out", str(DIST)], "--out is refused"),
+    (["--name", "Fake Look", "--out", "elsewhere.html"], "--out is refused"),
+    (["--name", "Fake\nLook"], "control character"),
+])
+def test_project_from_refuses_what_would_mix_projects_up(fake_workspace, extra, message):
+    before = DIST.read_bytes()
+    result = run(str(BUILD_SCRIPT), "--project-from", str(fake_workspace), *extra)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert message in result.stderr
+    assert "Traceback" not in result.stderr
+    assert DIST.read_bytes() == before
+    assert not (REPO / "elsewhere.html").exists()
+
+
+def test_name_without_project_from_is_refused():
+    result = run(str(BUILD_SCRIPT), "--name", "D Look")
+    assert result.returncode == 1
+    assert "--project-from" in result.stderr
+
+
+def test_project_from_refuses_a_workspace_with_no_map(tmp_path):
+    ws = tmp_path / "empty-data"
+    (ws / "files").mkdir(parents=True)
+    result = run(str(BUILD_SCRIPT), "--project-from", str(ws), "--name", "Empty")
+    assert result.returncode == 1
+    assert "no *_map.csv" in result.stderr
+    assert not (REPO / "dist" / "empty-simulator.html").exists()
+
+
+# Two passes in one page, like _BACKFILL_PROBE: seed an AZ-27SS designer's
+# project (duration 123), UI prefs (a Timeline zoom) and probe key, reload,
+# and report what the page opened and what its own autosave wrote. Two
+# pages run in one browser profile share the localStorage, which is the
+# point of the two-namespaces test.
+_STORAGE_PROBE = """
+<script>
+(function () {
+  var SEED = "az27ss.project.v1", SEED_UI = "az27ss.ui.v1", SEED_PROBE = "az27ss.probe";
+  var UI = JSON.stringify({ tab: "timeline", tlView: { v0: 10, v1: 50 } });
+  var FLAG = "probe.storage.seeded";
+  function publish(out) {
+    var pre = document.createElement("pre");
+    pre.id = "storage-out";
+    pre.textContent = JSON.stringify(out);
+    document.body.appendChild(pre);
+  }
+  function ready() {
+    try { var st = globalThis.SIM && SIM.app && SIM.app.getState(); return !!(st && st.show); }
+    catch (e) { return false; }
+  }
+  function go() {
+    var seeded = null;
+    try { seeded = sessionStorage.getItem(FLAG); }
+    catch (e) { publish({ error: null, storage: false }); return; }
+    if (!seeded) {
+      try {
+        localStorage.setItem(SEED, JSON.stringify({ files: {}, show: {
+          duration: 123, refresh_s: 8, cues: [], transitions: {}, labels: {}, boards: {}, music: null } }));
+        localStorage.setItem(SEED_UI, UI);
+        localStorage.setItem(SEED_PROBE, "kept");
+        sessionStorage.setItem(FLAG, "1");
+      } catch (e) { publish({ error: null, storage: false }); return; }
+      location.reload();
+      return;
+    }
+    var h1 = document.querySelector("header h1");
+    var p = SIM.app.getProject();
+    var out = { error: null, storage: true, title: document.title,
+                h1: h1 ? h1.textContent : null, duration: p.show.duration,
+                files: Object.keys(p.files).sort(),
+                cueProblems: SIM.app.getState().show.cues.map(function (c) {
+                  return [c.design, c.problems || []]; }) };
+    SIM.app.setShow({});
+    // "Save project…" as a designer presses it, the download caught at
+    // the anchor: the file name it would save under.
+    var realClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.download) { out.savedAs = this.download; return; }
+      return realClick.apply(this, arguments);
+    };
+    document.querySelector('[data-tab="timeline"]').click();
+    document.querySelector("#save-project").click();
+    HTMLAnchorElement.prototype.click = realClick;
+    // ...and what it saves opens again in this same page.
+    var bundle = JSON.parse(JSON.stringify(SIM.app.exportBundle()));
+    out.app = bundle.app;
+    SIM.app.newProject();
+    var opened = SIM.app.openBundle(bundle);
+    var q = SIM.app.getProject();
+    out.reopened = { ok: opened.ok, error: opened.error || null, duration: q.show.duration,
+                     files: Object.keys(q.files).sort(), labels: q.show.labels,
+                     transitions: q.show.transitions, boards: q.show.boards,
+                     dips: q.show.dips || null };
+    setTimeout(function () {
+      var keys = [], stored = {};
+      for (var i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
+      out.keys = keys.sort();
+      keys.forEach(function (k) {
+        if (/[.]project[.]v1$/.test(k)) stored[k] = JSON.parse(localStorage.getItem(k)).show.duration;
+      });
+      out.stored = stored;
+      out.seedDuration = JSON.parse(localStorage.getItem(SEED)).show.duration;
+      out.seedUiKept = localStorage.getItem(SEED_UI) === UI;
+      out.seedProbe = localStorage.getItem(SEED_PROBE);
+      publish(out);
+    }, 1500);
+  }
+  var tries = 0;
+  var timer = setInterval(function () {
+    if (!ready() && ++tries < 200) return;
+    clearInterval(timer);
+    try { go(); } catch (e) { publish({ error: String((e && e.stack) || e) }); }
+  }, 50);
+})();
+</script>
+"""
+
+
+def _storage_probe(html: str, tmp_path: Path, page_name: str = "storage.html") -> dict:
+    page = tmp_path / page_name
+    page.write_text(html.replace("</body>", _STORAGE_PROBE + "</body>", 1), encoding="utf-8")
+    dom = _dump_dom("file:///" + str(page.resolve()).replace("\\", "/"), tmp_path)
+    match = re.search(r'<pre id="storage-out">(.*?)</pre>', dom or "", re.S)
+    assert match, f"no #storage-out in the dumped DOM:\n{(dom or '')[:3000]}"
+    data = json.loads(unescape(match.group(1)))
+    assert data.get("error") is None, data["error"]
+    if not data.get("storage"):
+        pytest.skip("localStorage is not usable in this headless profile")
+    return data
+
+
+def _project_page(workspace, name, storage) -> str:
+    starter = build_designer.project_starter(workspace, name, storage)
+    return build_designer.build_page(DESIGNER_HTML, starter_text=starter)
+
+
+def test_another_projects_page_never_opens_the_az27ss_project(fake_workspace, tmp_path):
+    _require_browser(tmp_path)
+    data = _storage_probe(_project_page(fake_workspace, "Fake Look", "fakelook"), tmp_path)
+    assert data["title"] == "Fake Look Show Simulator"
+    assert data["h1"] == "FAKE LOOK SHOW SIMULATOR"
+    # Its own starter, not the stored AZ-27SS project (duration 123).
+    assert data["duration"] == 900
+    assert data["files"] == FAKE_FILES
+    # The cue on the _HW.csv design finds it.
+    assert [d for d, _ in data["cueProblems"]] == [f"{FAKE_ITEM}_color_one_grid.csv", FAKE_HW]
+    for design, problems in data["cueProblems"]:
+        assert not [x for x in problems if "not loaded" in x], (design, problems)
+    assert "fakelook.project.v1" in data["keys"] and "fakelook.ui.v1" in data["keys"], data["keys"]
+    # The AZ-27SS designer's project, UI prefs (the Timeline zoom with
+    # them) and probe key are exactly as they were left.
+    assert data["seedDuration"] == 123, "the AZ-27SS designer's project was overwritten"
+    assert data["seedUiKept"], "the AZ-27SS UI prefs were overwritten"
+    assert data["seedProbe"] == "kept", "the AZ-27SS probe key was touched"
+    # Its saved project is named after it, and opens again in the same page
+    # with everything the starter brought - DIP IDs, board numbers and
+    # transitions included.
+    assert re.fullmatch(r"fakelook-\d{8}-\d{4}\.json", data["savedAs"] or ""), data["savedAs"]
+    assert data["app"] == "fakelook-simulator 1.0"
+    reopened = data["reopened"]
+    assert reopened["ok"], reopened
+    assert reopened["duration"] == 900
+    assert reopened["files"] == FAKE_FILES
+    assert reopened["labels"] == {FAKE_ITEM: {"look": "F", "model": "Fake model"}}
+    assert reopened["transitions"] == FAKE_TRANSITIONS
+    assert reopened["boards"] == FAKE_BOARDS
+    assert reopened["dips"] == FAKE_DIPS
+
+
+def test_two_projects_in_one_browser_keep_their_own_work(fake_workspace, tmp_path):
+    _require_browser(tmp_path)
+    other = _second_workspace(fake_workspace)
+    first = _storage_probe(_project_page(fake_workspace, "Fake Look", "fakelook"), tmp_path, "one.html")
+    # The same profile (tmp_path/user-data), so the first page's
+    # localStorage is there when the second one opens.
+    second = _storage_probe(_project_page(other, "Other Look", "otherlook"), tmp_path, "two.html")
+    assert first["duration"] == 900
+    assert second["duration"] == 700, "the second project opened the first one's work"
+    assert second["title"] == "Other Look Show Simulator"
+    assert second["stored"]["fakelook.project.v1"] == 900
+    assert second["stored"]["otherlook.project.v1"] == 700
+    assert {"fakelook.ui.v1", "otherlook.ui.v1"} <= set(second["keys"]), second["keys"]
+
+
+def test_the_az27ss_page_still_opens_its_stored_project(tmp_path):
+    _require_browser(tmp_path)
+    data = _storage_probe(DIST.read_text(encoding="utf-8"), tmp_path)
+    assert data["title"] == "AZ-27SS Show Simulator"
+    assert data["h1"] == "AZ-27SS SHOW SIMULATOR"
+    assert data["duration"] == 123, "the stored AZ-27SS project was not found under its old key"
+    assert "az27ss.project.v1" in data["keys"] and "az27ss.ui.v1" in data["keys"], data["keys"]
+    assert re.fullmatch(r"az27ss-\d{8}-\d{4}\.json", data["savedAs"] or ""), data["savedAs"]
+    assert data["app"] == "az27ss-simulator 1.0"
+    assert data["reopened"]["ok"] and data["reopened"]["duration"] == 123, data["reopened"]
