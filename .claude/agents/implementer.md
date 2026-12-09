@@ -14,7 +14,8 @@ Project facts:
 - Match the surrounding code: its comment density, naming and idiom. Comments explain why, often with the date and the operator's decision.
 
 Rules:
-- Add or update tests in `tests/` for the behaviour you change. Run the tests nearest to your change, not the whole suite.
+- Add or update tests in `tests/` for the behaviour you change. Run the tests nearest to your change, not the whole suite, with `C:/Users/sen2j/AppData/Local/Python/pythoncore-3.14-64/python.exe -m pytest <files> -q -p no:cacheprovider` and `PYTHONUTF8=1` (the `python` on PATH lacks pyserial).
+- When the brief gives a deadline, deliver the core change and its test first and report the rest as open.
 - Never `git stash`, `git checkout -- .`, commit or push. The working tree may be in use by the operator's running Conductor; the PM commits.
 - Never touch the units (SSH, OTA, firmware) — that is fleet work the PM does with the user.
 
